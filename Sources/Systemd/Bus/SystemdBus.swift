@@ -14,6 +14,8 @@
         // than plain `nonisolated`.
         nonisolated(unsafe) private let _bus: OpaquePointer
         private var _continuations = [UInt64: Continuation]()
+        // each signal match's slot, and the stream its callback yields to
+        private var _signalMatches = [ObjectIdentifier: (slot: OpaquePointer, match: _SignalMatch)]()
         nonisolated(unsafe) private var _readSource: DispatchSourceRead?
         nonisolated(unsafe) private var _writeSource: DispatchSourceWrite?
         // Wakes the bus when sd-bus next has a deadline, so call timeouts fire.
@@ -286,6 +288,47 @@
             )
         }
 
+        /// The signals that match `sender`, `path`, `interface` and `member` (nil matches any),
+        /// each as its arguments in order, from when this returns until the stream is
+        /// cancelled or released.
+        ///
+        /// The match is sent to the bus without waiting for its reply, so it is in place before
+        /// any call made after this returns, and a signal that call causes is delivered.
+        public func signals(
+            sender: String? = nil,
+            path: String? = nil,
+            interface: String? = nil,
+            member: String? = nil
+        ) throws -> AsyncStream<[any Sendable]> {
+            let (stream, continuation) = AsyncStream<[any Sendable]>.makeStream()
+            let match = _SignalMatch(continuation: continuation)
+            var slot: OpaquePointer?
+            try throwingSystemdBusError {
+                sd_bus_match_signal_async(
+                    _bus,
+                    &slot,
+                    sender,
+                    path,
+                    interface,
+                    member,
+                    _sdBusSignalThunk,
+                    nil,
+                    Unmanaged.passUnretained(match).toOpaque()
+                )
+            }
+            let id = ObjectIdentifier(match)
+            _signalMatches[id] = (slot!, match)
+            continuation.onTermination = { [weak self] _ in
+                Task { await self?._removeSignalMatch(id) }
+            }
+            return stream
+        }
+
+        private func _removeSignalMatch(_ id: ObjectIdentifier) {
+            guard let (slot, _) = _signalMatches.removeValue(forKey: id) else { return }
+            sd_bus_slot_unref(slot)
+        }
+
         deinit {
             // sd_bus_call_async retains self via Unmanaged.passRetained,
             // so deinit only runs once every outstanding callback has
@@ -294,6 +337,11 @@
             _readSource?.cancel()
             _writeSource?.cancel()
             _timerSource.cancel()
+            // a match's slot holds a reference to the bus
+            for (slot, match) in _signalMatches.values {
+                sd_bus_slot_unref(slot)
+                match.continuation.finish()
+            }
             sd_bus_unref(_bus)
         }
     }
@@ -308,6 +356,35 @@
         let message = SystemdMessage(borrowing: m)
         Task { await  bus._resume(with: message) }
         return 1
+    }
+
+    /// A signal match's stream, which its callback yields each matching signal's arguments to.
+    final class _SignalMatch: Sendable {
+        let continuation: AsyncStream<[any Sendable]>.Continuation
+
+        init(continuation: AsyncStream<[any Sendable]>.Continuation) {
+            self.continuation = continuation
+        }
+    }
+
+    @_cdecl("_sdBusSignalThunk")
+    private func _sdBusSignalThunk(
+        _ m: OpaquePointer!,
+        _ userdata: UnsafeMutableRawPointer!,
+        _: UnsafeMutablePointer<sd_bus_error>!
+    ) -> CInt {
+        // called from sd_bus_process, on the actor, while the match's slot is alive
+        let match = Unmanaged<_SignalMatch>.fromOpaque(userdata!).takeUnretainedValue()
+        let context = SystemdTypeContext(message: SystemdMessage(borrowing: m))
+        var arguments = [any Sendable]()
+        if (try? context.rewind()) != nil {
+            while let argument = try? context.next() {
+                arguments.append(argument)
+            }
+        }
+        match.continuation.yield(arguments)
+        // not handled here, so that other matches see it too
+        return 0
     }
 
     extension Duration {
