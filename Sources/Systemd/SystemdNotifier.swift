@@ -5,11 +5,22 @@
 /// Enumeration for state strings that can be sent to systemd.
 public enum ServiceState: String {
     /// Send when the service is "ready" or in normal operation state.
-    case Ready = "READY=1"
+    case ready = "READY=1"
     /// Send when the application is exiting, such as during graceful shutdown.
-    case Stopping = "STOPPING=1"
+    case stopping = "STOPPING=1"
     /// Send to kick the systemd watchdog timer. Only useful if `WatchdogSec` is configured.
-    case Watchdog = "WATCHDOG=1"
+    case watchdog = "WATCHDOG=1"
+}
+
+extension ServiceState {
+    @available(*, deprecated, renamed: "ready")
+    public static var Ready: ServiceState { .ready }
+
+    @available(*, deprecated, renamed: "stopping")
+    public static var Stopping: ServiceState { .stopping }
+
+    @available(*, deprecated, renamed: "watchdog")
+    public static var Watchdog: ServiceState { .watchdog }
 }
 
 /// Send notifications to systemd.
