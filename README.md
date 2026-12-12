@@ -75,10 +75,10 @@ To send signals to systemd about the state of the app, use the `SystemdNotifier`
 let notifier = SystemdNotifier()
 
 // Call after starting up app (sends READY=1)
-notifier.notify(ServiceState.Ready)
+notifier.notify(ServiceState.ready)
 
 // Call before exiting app (sends STOPPING=1)
-notifier.notify(ServiceState.Stopping)
+notifier.notify(ServiceState.stopping)
 ```
 
 ### Systemd Lifecycle
